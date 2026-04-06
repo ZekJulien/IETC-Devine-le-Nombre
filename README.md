@@ -1,4 +1,4 @@
-# Devine le Nombre — v1-renderer
+# Devine le Nombre — v2-ipc
 
 > Projet Electron — BAC2 Informatique | IETC  
 > Cours : Projet de développement SGBD — Nicolas W.
@@ -20,11 +20,18 @@ L'objectif n'est pas juste de faire tourner une app — c'est de **comprendre po
 
 Une application desktop dans laquelle :
 
-1. L'app choisit un nombre mystère entre **1 et 100**
+1. L'app choisit un nombre mystère (selon la difficulté choisie)
 2. L'utilisateur saisit un nombre et appuie sur `Entrée` ou clique sur **Valider**
 3. L'app répond : *Trop grand*, *Trop petit* ou *Bravo ! Trouvé en X essais*
 4. L'historique des tentatives s'affiche dynamiquement dans le DOM
-5. Un bouton **Nouvelle partie** remet tout à zéro
+5. En cas de victoire, le joueur peut sauvegarder son score
+6. Un scoreboard affiche les 5 meilleurs scores (persistés en JSON)
+7. Un bouton **Nouvelle partie** remet tout à zéro
+
+### Bonus implémentés
+
+- **Limite d'essais** — game over si dépassée
+- **Difficulté sélectionnable** — Facile (1–50 / 8 essais), Normal (1–100 / 10 essais), Difficile (1–500 / 15 essais)
 
 ---
 
@@ -33,9 +40,15 @@ Une application desktop dans laquelle :
 ```
 src/
   main/
-    index.js                          ← crée la fenêtre, aucun ipcMain
+    index.js                          ← BrowserWindow + registerGameHandlers()
+    handlers/game/
+      game.handler.js                 ← ipcMain.handle() pour les 4 canaux
+    services/game/
+      game.service.js                 ← logique pure (secret, check, scores JSON)
   preload/
-    index.js                          ← vide, n'expose rien
+    index.js                          ← contextBridge.exposeInMainWorld('guessService')
+    apis/
+      game.api.js                     ← ipcRenderer.invoke() pour les 4 canaux
   renderer/
     index.html                        ← un seul <script type="module">
     main.js                           ← point d'entrée, importe et orchestre
@@ -45,39 +58,49 @@ src/
       game.css
 ```
 
-### Flux de chargement
+### Flux d'un appel IPC
 
 ```
-index.html
-  └── main.js  (type="module")
-        ├── import getGameTemplate    ← injecte le HTML dans le DOM
-        └── import initGameComponent  ← branche les event listeners
+renderer (game.component.js)
+  └── window.guessService.check(nombre)
+        └── preload (game.api.js)
+              └── ipcRenderer.invoke('guess:check', nombre)
+                    └── main (game.handler.js)
+                          └── checkGuess(nombre)  ← game.service.js
+                                └── { result, essais, restants }
 ```
 
 ---
 
-## Règles de cette version
+## Canaux IPC
 
-| Règle | Détail |
-|---|---|
-| Nombre mystère | Généré avec `Math.floor(Math.random() * 100) + 1` **dans le renderer** |
-| Comparaison | Faite **dans le renderer** |
-| `main.js` (Electron) | Crée uniquement la fenêtre — aucun `ipcMain` |
-| `preload.js` | N'expose rien — `contextBridge` non utilisé |
+| Canal | Sens | Description |
+|---|---|---|
+| `guess:start` | renderer → main | Démarre une partie, retourne `{ max, maxEssais }` |
+| `guess:check` | renderer → main | Envoie un nombre, reçoit `trop_grand`, `trop_petit`, `gagne` ou `game_over` |
+| `score:save` | renderer → main | Sauvegarde `{ joueur, essais }` dans le fichier JSON |
+| `score:getAll` | renderer → main | Retourne les 5 meilleurs scores |
 
 ---
 
-## Le problème de cette version
+## Ce que cette version prouve
 
 Ouvre les DevTools (`F12`) et tape dans la console :
 
 ```js
-secret
+window.guessService        // l'objet exposé — start, check, saveScore, getAll
+window.guessService.secret // undefined — le secret n'est PAS accessible
 ```
 
-Tu vois le nombre mystère. La logique étant dans le renderer, elle est **entièrement accessible** depuis le navigateur. N'importe qui peut tricher.
+Le nombre secret est une variable dans `game.service.js` (processus `main`). Le renderer n'y a **aucun accès**. C'est le principe du Main process comme backend sécurisé.
 
-C'est exactement ce que la **v2-ipc** résout en déplaçant la logique dans le processus `main`.
+---
+
+## Note sur le sandbox
+
+Electron v20+ active le sandbox preload par défaut, ce qui bloque les `require` de fichiers locaux. `sandbox: false` est défini dans les `webPreferences` pour permettre l'architecture multi-fichiers du preload, tout en conservant `contextIsolation: true` pour protéger le renderer.
+
+> En production avec Angular + Electron, le preload est bundlé (Vite / Webpack) en un seul fichier — `sandbox: true` peut alors être conservé sans compromis architectural.
 
 ---
 
@@ -92,8 +115,8 @@ npm start
 
 ## Ce que cette version démontre
 
-- Manipulation du DOM avec `createElement`, `appendChild`, `classList`
-- Gestion des événements clavier (`keydown`) et clic
-- Compteur d'essais et feedback visuel (rouge / vert)
-- Architecture ES Modules dans le renderer (`import` / `export`)
-- **Limite de sécurité** du renderer-only : toute variable est exposée dans les DevTools
+- Séparation stricte Main / Preload / Renderer
+- Communication IPC via `ipcMain.handle` / `ipcRenderer.invoke`
+- `contextBridge` comme seul pont sécurisé entre les couches
+- Persistance fichier avec `fs` et `app.getPath('userData')`
+- Le renderer ne connaît **rien** de la logique métier — il envoie et affiche
